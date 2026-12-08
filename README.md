@@ -12,4 +12,4 @@ python3 -m http.server 8765
 
 ## Deploy with Coolify
 
-**Dockerfile** build pack, port **80**, health check path `/healthz`. Domain: `remix.rerisi.com`.
+**Dockerfile** build pack, port **80**, health check path `/healthz`. Domain: `pixel.rerisi.com`.
