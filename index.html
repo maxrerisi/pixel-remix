@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pixel Remix</title>
+<style>
+  :root {
+    --bg: #111214;
+    --panel: #1b1d21;
+    --line: #2c2f35;
+    --text: #e8e6e1;
+    --muted: #8b8f98;
+    --accent: #f0b429;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.4 ui-sans-serif, system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px;
+    gap: 20px;
+  }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; justify-content: center; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
+  label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  input[type=range] { width: 140px; accent-color: var(--accent); }
+  output { color: var(--text); font-variant-numeric: tabular-nums; min-width: 4ch; }
+  button {
+    background: var(--panel);
+    color: var(--text);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 7px 14px;
+    font: inherit;
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+
+  .row {
+    display: grid;
+    --cell: min(var(--display, 320px), calc((100vw - 80px) / 3));
+    grid-template-columns: repeat(3, var(--cell));
+    align-items: center;
+    gap: 16px;
+  }
+  figure { margin: 0; display: flex; flex-direction: column; gap: 8px; }
+  figcaption {
+    display: flex; justify-content: space-between; gap: 8px; white-space: nowrap; overflow: hidden;
+    color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+  }
+  figcaption b { color: var(--text); font-weight: 600; }
+  canvas {
+    width: var(--cell);
+    height: var(--cell);
+    image-rendering: pixelated;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    cursor: pointer;
+    transition: transform .08s;
+  }
+  canvas:active { transform: scale(.985); }
+  figure.loading canvas { opacity: .4; }
+  #status { color: var(--muted); font-size: 12px; min-height: 1.4em; }
+  .hint { color: var(--muted); font-size: 12px; max-width: 60ch; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Pixel Remix</h1>
+  <label>Resolution
+    <input id="size" type="range" min="32" max="512" step="16" value="192">
+    <output id="sizeOut">192</output>px
+  </label>
+  <label>Display
+    <input id="display" type="range" min="160" max="640" step="20" value="320">
+    <output id="displayOut">320</output>px
+  </label>
+  <label>Refine
+    <input id="refine" type="range" min="0" max="300" step="10" value="100">
+    <output id="refineOut">100</output>×
+  </label>
+  <button id="flip" class="primary" title="Swap colors and shape">⇄ Flip</button>
+  <button id="reroll" title="New colors and shape">New pair</button>
+</header>
+
+<div class="row" id="row">
+  <figure id="outFig">
+    <figcaption><b>Output</b><span>click: new pair</span></figcaption>
+    <canvas id="outCanvas"></canvas>
+  </figure>
+  <!-- the two source slots; Flip physically swaps their order in the DOM -->
+  <figure id="slotA" data-role="colors">
+    <figcaption><b class="role">Colors</b><span>click: next</span></figcaption>
+    <canvas></canvas>
+  </figure>
+  <figure id="slotB" data-role="shape">
+    <figcaption><b class="role">Shape</b><span>click: next</span></figcaption>
+    <canvas></canvas>
+  </figure>
+</div>
+<div id="status"></div>
+<p class="hint">The output is the <em>shape</em> image rebuilt using only the exact pixels of the <em>colors</em> image, rearranged. Click any image to cycle it.</p>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const row = $('row');
+const outCanvas = $('outCanvas');
+const statusEl = $('status');
+
+const state = {
+  size: 192,
+  refine: 100,
+  slots: {                 // per-slot image + seed
+    slotA: { img: null, seed: null },
+    slotB: { img: null, seed: null },
+  },
+};
+
+let renderToken = 0;
+
+function randomSeed() {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+function loadImage(seed, size) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Could not load image from picsum'));
+    img.src = `https://picsum.photos/seed/${seed}/${size}/${size}`;
+  });
+}
+
+function slotCanvas(id) { return $(id).querySelector('canvas'); }
+
+function drawSlot(id) {
+  const { img } = state.slots[id];
+  const c = slotCanvas(id);
+  c.width = c.height = state.size;
+  if (img) c.getContext('2d').drawImage(img, 0, 0, state.size, state.size);
+}
+
+async function nextImage(id, seed = randomSeed()) {
+  const fig = $(id);
+  fig.classList.add('loading');
+  try {
+    const img = await loadImage(seed, state.size);
+    state.slots[id] = { img, seed };
+    drawSlot(id);
+  } catch (e) {
+    statusEl.textContent = e.message;
+  } finally {
+    fig.classList.remove('loading');
+  }
+}
+
+function getPixels(id) {
+  return slotCanvas(id).getContext('2d').getImageData(0, 0, state.size, state.size).data;
+}
+
+// The slot currently in the middle (DOM position 2) is the colors; the right one is the shape.
+function roles() {
+  const figs = [...row.children].filter((el) => el.id === 'slotA' || el.id === 'slotB');
+  return { colors: figs[0].id, shape: figs[1].id };
+}
+
+function updateLabels() {
+  const { colors, shape } = roles();
+  $(colors).querySelector('.role').textContent = 'Colors';
+  $(shape).querySelector('.role').textContent = 'Shape';
+}
+
+// Rearrange the colors image's pixels to approximate the shape image.
+// 1) pair pixels by brightness rank, 2) random pairwise swaps that lower squared error.
+async function render() {
+  const token = ++renderToken;
+  const { colors, shape } = roles();
+  if (!state.slots[colors].img || !state.slots[shape].img) return;
+
+  const n = state.size * state.size;
+  const target = getPixels(shape);
+  const pool = getPixels(colors);
+
+  const lum = (d, i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  const tIdx = new Uint32Array(n), pIdx = new Uint32Array(n);
+  const tLum = new Float32Array(n), pLum = new Float32Array(n);
+  for (let i = 0; i < n; i++) { tIdx[i] = pIdx[i] = i; tLum[i] = lum(target, i); pLum[i] = lum(pool, i); }
+  tIdx.sort((a, b) => tLum[a] - tLum[b]);
+  pIdx.sort((a, b) => pLum[a] - pLum[b]);
+
+  // out[pos] = colour (RGB) placed at that position; t = target RGB
+  const out = new Int16Array(n * 3);
+  const t = new Int16Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    t[i * 3] = target[i * 4]; t[i * 3 + 1] = target[i * 4 + 1]; t[i * 3 + 2] = target[i * 4 + 2];
+  }
+  for (let k = 0; k < n; k++) {
+    const dst = tIdx[k] * 3, src = pIdx[k] * 4;
+    out[dst] = pool[src]; out[dst + 1] = pool[src + 1]; out[dst + 2] = pool[src + 2];
+  }
+
+  outCanvas.width = outCanvas.height = state.size;
+  const ctx = outCanvas.getContext('2d');
+  const imgData = ctx.createImageData(state.size, state.size);
+  const paint = () => {
+    const d = imgData.data;
+    for (let i = 0; i < n; i++) {
+      d[i * 4] = out[i * 3]; d[i * 4 + 1] = out[i * 3 + 1]; d[i * 4 + 2] = out[i * 3 + 2]; d[i * 4 + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+  };
+  paint();
+
+  // Refinement, chunked so the page stays responsive and the output visibly sharpens.
+  const total = state.refine * n;
+  const chunk = 2_000_000;
+  let done = 0;
+  while (done < total) {
+    if (token !== renderToken) return;           // a newer render started
+    const end = Math.min(total, done + chunk);
+    for (; done < end; done++) {
+      const a = ((Math.random() * n) | 0) * 3;
+      const b = ((Math.random() * n) | 0) * 3;
+      const dot =
+        (t[a] - t[b]) * (out[a] - out[b]) +
+        (t[a + 1] - t[b + 1]) * (out[a + 1] - out[b + 1]) +
+        (t[a + 2] - t[b + 2]) * (out[a + 2] - out[b + 2]);
+      if (dot < 0) {
+        let x = out[a]; out[a] = out[b]; out[b] = x;
+        x = out[a + 1]; out[a + 1] = out[b + 1]; out[b + 1] = x;
+        x = out[a + 2]; out[a + 2] = out[b + 2]; out[b + 2] = x;
+      }
+    }
+    paint();
+    statusEl.textContent = `Refining… ${Math.round((done / total) * 100)}%`;
+    await new Promise(requestAnimationFrame);
+  }
+  if (token === renderToken) statusEl.textContent = `${state.size}×${state.size} · ${n.toLocaleString()} pixels rearranged`;
+}
+
+async function newPair() {
+  await Promise.all([nextImage('slotA'), nextImage('slotB')]);
+  render();
+}
+
+// Re-fetch the current images at a new resolution (same seeds, so same pictures).
+async function reloadAtSize() {
+  await Promise.all(['slotA', 'slotB'].map((id) => nextImage(id, state.slots[id].seed || randomSeed())));
+  render();
+}
+
+// --- events ---
+for (const id of ['slotA', 'slotB']) {
+  slotCanvas(id).addEventListener('click', async () => { await nextImage(id); render(); });
+}
+outCanvas.addEventListener('click', newPair);
+$('reroll').addEventListener('click', newPair);
+
+$('flip').addEventListener('click', () => {
+  const { colors, shape } = roles();
+  row.insertBefore($(shape), $(colors));   // physically swap the two right-hand images
+  updateLabels();
+  render();
+});
+
+let sizeTimer;
+$('size').addEventListener('input', (e) => {
+  state.size = +e.target.value;
+  $('sizeOut').textContent = state.size;
+  clearTimeout(sizeTimer);
+  sizeTimer = setTimeout(reloadAtSize, 250);
+});
+$('display').addEventListener('input', (e) => {
+  $('displayOut').textContent = e.target.value;
+  document.documentElement.style.setProperty('--display', e.target.value + 'px');
+});
+let refineTimer;
+$('refine').addEventListener('input', (e) => {
+  state.refine = +e.target.value;
+  $('refineOut').textContent = state.refine;
+  clearTimeout(refineTimer);
+  refineTimer = setTimeout(render, 200);
+});
+
+newPair();
+</script>
+</body>
+</html>
