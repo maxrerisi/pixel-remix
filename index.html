@@ -57,8 +57,10 @@
   }
   figcaption b { color: var(--text); font-weight: 600; }
   canvas {
-    width: var(--cell);
-    height: var(--cell);
+    /* longer side fills the cell; --rw/--rh are width/height ÷ the longer side */
+    width: calc(var(--cell) * var(--rw, 1));
+    height: calc(var(--cell) * var(--rh, 1));
+    align-self: center;
     image-rendering: pixelated;
     background: var(--panel);
     border: 1px solid var(--line);
@@ -75,9 +77,13 @@
 <body>
 <header>
   <h1>Pixel Remix</h1>
-  <label>Resolution
-    <input id="size" type="range" min="32" max="512" step="16" value="192">
-    <output id="sizeOut">192</output>px
+  <label>Width
+    <input id="w" type="range" min="32" max="512" step="16" value="256">
+    <output id="wOut">256</output>px
+  </label>
+  <label>Height
+    <input id="h" type="range" min="32" max="512" step="16" value="176">
+    <output id="hOut">176</output>px
   </label>
   <label>Display
     <input id="display" type="range" min="160" max="640" step="20" value="320">
@@ -116,7 +122,8 @@ const outCanvas = $('outCanvas');
 const statusEl = $('status');
 
 const state = {
-  size: 192,
+  w: 256,
+  h: 176,
   refine: 100,
   slots: {                 // per-slot image + seed
     slotA: { img: null, seed: null },
@@ -130,13 +137,13 @@ function randomSeed() {
   return Math.random().toString(36).slice(2, 10);
 }
 
-function loadImage(seed, size) {
+function loadImage(seed, w, h) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Could not load image from picsum'));
-    img.src = `https://picsum.photos/seed/${seed}/${size}/${size}`;
+    img.src = `https://picsum.photos/seed/${seed}/${w}/${h}`;
   });
 }
 
@@ -145,15 +152,15 @@ function slotCanvas(id) { return $(id).querySelector('canvas'); }
 function drawSlot(id) {
   const { img } = state.slots[id];
   const c = slotCanvas(id);
-  c.width = c.height = state.size;
-  if (img) c.getContext('2d').drawImage(img, 0, 0, state.size, state.size);
+  c.width = state.w; c.height = state.h;
+  if (img) c.getContext('2d').drawImage(img, 0, 0, state.w, state.h);
 }
 
 async function nextImage(id, seed = randomSeed()) {
   const fig = $(id);
   fig.classList.add('loading');
   try {
-    const img = await loadImage(seed, state.size);
+    const img = await loadImage(seed, state.w, state.h);
     state.slots[id] = { img, seed };
     drawSlot(id);
   } catch (e) {
@@ -164,7 +171,7 @@ async function nextImage(id, seed = randomSeed()) {
 }
 
 function getPixels(id) {
-  return slotCanvas(id).getContext('2d').getImageData(0, 0, state.size, state.size).data;
+  return slotCanvas(id).getContext('2d').getImageData(0, 0, state.w, state.h).data;
 }
 
 // The slot currently in the middle (DOM position 2) is the colors; the right one is the shape.
@@ -186,7 +193,7 @@ async function render() {
   const { colors, shape } = roles();
   if (!state.slots[colors].img || !state.slots[shape].img) return;
 
-  const n = state.size * state.size;
+  const n = state.w * state.h;
   const target = getPixels(shape);
   const pool = getPixels(colors);
 
@@ -208,9 +215,9 @@ async function render() {
     out[dst] = pool[src]; out[dst + 1] = pool[src + 1]; out[dst + 2] = pool[src + 2];
   }
 
-  outCanvas.width = outCanvas.height = state.size;
+  outCanvas.width = state.w; outCanvas.height = state.h;
   const ctx = outCanvas.getContext('2d');
-  const imgData = ctx.createImageData(state.size, state.size);
+  const imgData = ctx.createImageData(state.w, state.h);
   const paint = () => {
     const d = imgData.data;
     for (let i = 0; i < n; i++) {
@@ -244,7 +251,7 @@ async function render() {
     statusEl.textContent = `Refining… ${Math.round((done / total) * 100)}%`;
     await new Promise(requestAnimationFrame);
   }
-  if (token === renderToken) statusEl.textContent = `${state.size}×${state.size} · ${n.toLocaleString()} pixels rearranged`;
+  if (token === renderToken) statusEl.textContent = `${state.w}×${state.h} · ${n.toLocaleString()} pixels rearranged`;
 }
 
 async function newPair() {
@@ -272,13 +279,22 @@ $('flip').addEventListener('click', () => {
   render();
 });
 
+function applyAspect() {
+  const m = Math.max(state.w, state.h);
+  document.documentElement.style.setProperty('--rw', state.w / m);
+  document.documentElement.style.setProperty('--rh', state.h / m);
+}
 let sizeTimer;
-$('size').addEventListener('input', (e) => {
-  state.size = +e.target.value;
-  $('sizeOut').textContent = state.size;
-  clearTimeout(sizeTimer);
-  sizeTimer = setTimeout(reloadAtSize, 250);
-});
+for (const dim of ['w', 'h']) {
+  $(dim).addEventListener('input', (e) => {
+    state[dim] = +e.target.value;
+    $(dim + 'Out').textContent = state[dim];
+    applyAspect();
+    clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(reloadAtSize, 250);
+  });
+}
+applyAspect();
 $('display').addEventListener('input', (e) => {
   $('displayOut').textContent = e.target.value;
   document.documentElement.style.setProperty('--display', e.target.value + 'px');
