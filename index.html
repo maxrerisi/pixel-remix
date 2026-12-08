@@ -29,7 +29,13 @@
   header { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; justify-content: center; }
   h1 { font-size: 18px; margin: 0; letter-spacing: .02em; }
   label { display: flex; align-items: center; gap: 8px; color: var(--muted); }
-  input[type=range] { width: 140px; accent-color: var(--accent); }
+  input[type=range] { width: 120px; accent-color: var(--accent); }
+  fieldset.size {
+    display: flex; align-items: center; gap: 12px;
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px 6px; margin: 0;
+  }
+  fieldset.size legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 0 4px; }
+  button.rot { padding: 2px 8px; }
   output { color: var(--text); font-variant-numeric: tabular-nums; min-width: 4ch; }
   button {
     background: var(--panel);
@@ -77,14 +83,18 @@
 <body>
 <header>
   <h1>Pixel Remix</h1>
-  <label>Width
-    <input id="w" type="range" min="32" max="512" step="16" value="256">
-    <output id="wOut">256</output>px
-  </label>
-  <label>Height
-    <input id="h" type="range" min="32" max="512" step="16" value="176">
-    <output id="hOut">176</output>px
-  </label>
+  <fieldset class="size">
+    <legend>Colors</legend>
+    <label>W <input id="colorsW" type="range" min="32" max="512" step="16"><output id="colorsWOut"></output></label>
+    <label>H <input id="colorsH" type="range" min="32" max="512" step="16"><output id="colorsHOut"></output></label>
+    <button class="rot" data-role="colors" title="Swap width and height">↻</button>
+  </fieldset>
+  <fieldset class="size">
+    <legend>Shape</legend>
+    <label>W <input id="shapeW" type="range" min="32" max="512" step="16"><output id="shapeWOut"></output></label>
+    <label>H <input id="shapeH" type="range" min="32" max="512" step="16"><output id="shapeHOut"></output></label>
+    <button class="rot" data-role="shape" title="Swap width and height">↻</button>
+  </fieldset>
   <label>Display
     <input id="display" type="range" min="160" max="640" step="20" value="320">
     <output id="displayOut">320</output>px
@@ -113,7 +123,7 @@
   </figure>
 </div>
 <div id="status"></div>
-<p class="hint">The output is the <em>shape</em> image rebuilt using only the exact pixels of the <em>colors</em> image, rearranged. Click any image to cycle it.</p>
+<p class="hint">The output is the <em>shape</em> image rebuilt from the <em>colors</em> image's pixels, rearranged. The two can be different sizes and orientations; the output takes the shape's size. Click any image to cycle it.</p>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -122,12 +132,10 @@ const outCanvas = $('outCanvas');
 const statusEl = $('status');
 
 const state = {
-  w: 256,
-  h: 176,
   refine: 100,
-  slots: {                 // per-slot image + seed
-    slotA: { img: null, seed: null },
-    slotB: { img: null, seed: null },
+  slots: {                 // per-slot image, seed and size; sizes travel with the image on Flip
+    slotA: { img: null, seed: null, w: 256, h: 176 },
+    slotB: { img: null, seed: null, w: 176, h: 256 },
   },
 };
 
@@ -149,19 +157,28 @@ function loadImage(seed, w, h) {
 
 function slotCanvas(id) { return $(id).querySelector('canvas'); }
 
+// Show a canvas with its own aspect ratio: the longer side fills the cell.
+function setAspect(canvas, w, h) {
+  const m = Math.max(w, h);
+  canvas.style.setProperty('--rw', w / m);
+  canvas.style.setProperty('--rh', h / m);
+}
+
 function drawSlot(id) {
-  const { img } = state.slots[id];
+  const { img, w, h } = state.slots[id];
   const c = slotCanvas(id);
-  c.width = state.w; c.height = state.h;
-  if (img) c.getContext('2d').drawImage(img, 0, 0, state.w, state.h);
+  c.width = w; c.height = h;
+  setAspect(c, w, h);
+  if (img) c.getContext('2d').drawImage(img, 0, 0, w, h);
 }
 
 async function nextImage(id, seed = randomSeed()) {
   const fig = $(id);
+  const slot = state.slots[id];
   fig.classList.add('loading');
   try {
-    const img = await loadImage(seed, state.w, state.h);
-    state.slots[id] = { img, seed };
+    const img = await loadImage(seed, slot.w, slot.h);
+    Object.assign(slot, { img, seed });
     drawSlot(id);
   } catch (e) {
     statusEl.textContent = e.message;
@@ -171,7 +188,8 @@ async function nextImage(id, seed = randomSeed()) {
 }
 
 function getPixels(id) {
-  return slotCanvas(id).getContext('2d').getImageData(0, 0, state.w, state.h).data;
+  const { w, h } = state.slots[id];
+  return slotCanvas(id).getContext('2d').getImageData(0, 0, w, h).data;
 }
 
 // The slot currently in the middle (DOM position 2) is the colors; the right one is the shape.
@@ -186,21 +204,36 @@ function updateLabels() {
   $(shape).querySelector('.role').textContent = 'Shape';
 }
 
+// Point the Colors/Shape sliders at whichever image currently has that role.
+function syncSliders() {
+  const r = roles();
+  for (const role of ['colors', 'shape']) {
+    const { w, h } = state.slots[r[role]];
+    $(role + 'W').value = w; $(role + 'WOut').textContent = w;
+    $(role + 'H').value = h; $(role + 'HOut').textContent = h;
+  }
+}
+
 // Rearrange the colors image's pixels to approximate the shape image.
 // 1) pair pixels by brightness rank, 2) random pairwise swaps that lower squared error.
+// If the two images have different pixel counts, the colors are sampled evenly by brightness
+// rank, so the output keeps the colors image's overall palette.
 async function render() {
   const token = ++renderToken;
   const { colors, shape } = roles();
-  if (!state.slots[colors].img || !state.slots[shape].img) return;
+  const S = state.slots[shape], C = state.slots[colors];
+  if (!S.img || !C.img) return;
 
-  const n = state.w * state.h;
+  const n = S.w * S.h;              // output = shape's size
+  const np = C.w * C.h;
   const target = getPixels(shape);
   const pool = getPixels(colors);
 
   const lum = (d, i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
-  const tIdx = new Uint32Array(n), pIdx = new Uint32Array(n);
-  const tLum = new Float32Array(n), pLum = new Float32Array(n);
-  for (let i = 0; i < n; i++) { tIdx[i] = pIdx[i] = i; tLum[i] = lum(target, i); pLum[i] = lum(pool, i); }
+  const tIdx = new Uint32Array(n), tLum = new Float32Array(n);
+  for (let i = 0; i < n; i++) { tIdx[i] = i; tLum[i] = lum(target, i); }
+  const pIdx = new Uint32Array(np), pLum = new Float32Array(np);
+  for (let i = 0; i < np; i++) { pIdx[i] = i; pLum[i] = lum(pool, i); }
   tIdx.sort((a, b) => tLum[a] - tLum[b]);
   pIdx.sort((a, b) => pLum[a] - pLum[b]);
 
@@ -211,13 +244,15 @@ async function render() {
     t[i * 3] = target[i * 4]; t[i * 3 + 1] = target[i * 4 + 1]; t[i * 3 + 2] = target[i * 4 + 2];
   }
   for (let k = 0; k < n; k++) {
-    const dst = tIdx[k] * 3, src = pIdx[k] * 4;
+    const dst = tIdx[k] * 3;
+    const src = pIdx[Math.floor((k * np) / n)] * 4;
     out[dst] = pool[src]; out[dst + 1] = pool[src + 1]; out[dst + 2] = pool[src + 2];
   }
 
-  outCanvas.width = state.w; outCanvas.height = state.h;
+  outCanvas.width = S.w; outCanvas.height = S.h;
+  setAspect(outCanvas, S.w, S.h);
   const ctx = outCanvas.getContext('2d');
-  const imgData = ctx.createImageData(state.w, state.h);
+  const imgData = ctx.createImageData(S.w, S.h);
   const paint = () => {
     const d = imgData.data;
     for (let i = 0; i < n; i++) {
@@ -251,17 +286,15 @@ async function render() {
     statusEl.textContent = `Refining… ${Math.round((done / total) * 100)}%`;
     await new Promise(requestAnimationFrame);
   }
-  if (token === renderToken) statusEl.textContent = `${state.w}×${state.h} · ${n.toLocaleString()} pixels rearranged`;
+  if (token !== renderToken) return;
+  const note = np === n ? 'every pixel used once'
+    : np > n ? `sampled from ${np.toLocaleString()} colors pixels`
+    : `${np.toLocaleString()} colors pixels stretched to fit`;
+  statusEl.textContent = `${S.w}×${S.h} from ${C.w}×${C.h} · ${note}`;
 }
 
 async function newPair() {
   await Promise.all([nextImage('slotA'), nextImage('slotB')]);
-  render();
-}
-
-// Re-fetch the current images at a new resolution (same seeds, so same pictures).
-async function reloadAtSize() {
-  await Promise.all(['slotA', 'slotB'].map((id) => nextImage(id, state.slots[id].seed || randomSeed())));
   render();
 }
 
@@ -276,25 +309,40 @@ $('flip').addEventListener('click', () => {
   const { colors, shape } = roles();
   row.insertBefore($(shape), $(colors));   // physically swap the two right-hand images
   updateLabels();
+  syncSliders();
   render();
 });
 
-function applyAspect() {
-  const m = Math.max(state.w, state.h);
-  document.documentElement.style.setProperty('--rw', state.w / m);
-  document.documentElement.style.setProperty('--rh', state.h / m);
+// Size sliders: re-fetch that image (same seed, so the same picture) at its new size.
+const sizeTimers = {};
+function resizeRole(role) {
+  const id = roles()[role];
+  clearTimeout(sizeTimers[role]);
+  sizeTimers[role] = setTimeout(async () => {
+    await nextImage(id, state.slots[id].seed || randomSeed());
+    render();
+  }, 250);
 }
-let sizeTimer;
-for (const dim of ['w', 'h']) {
-  $(dim).addEventListener('input', (e) => {
-    state[dim] = +e.target.value;
-    $(dim + 'Out').textContent = state[dim];
-    applyAspect();
-    clearTimeout(sizeTimer);
-    sizeTimer = setTimeout(reloadAtSize, 250);
+for (const role of ['colors', 'shape']) {
+  for (const dim of ['W', 'H']) {
+    $(role + dim).addEventListener('input', (e) => {
+      const slot = state.slots[roles()[role]];
+      slot[dim.toLowerCase()] = +e.target.value;
+      $(role + dim + 'Out').textContent = e.target.value;
+      resizeRole(role);
+    });
+  }
+}
+for (const btn of document.querySelectorAll('button.rot')) {
+  btn.addEventListener('click', () => {
+    const slot = state.slots[roles()[btn.dataset.role]];
+    [slot.w, slot.h] = [slot.h, slot.w];
+    syncSliders();
+    resizeRole(btn.dataset.role);
   });
 }
-applyAspect();
+syncSliders();
+
 $('display').addEventListener('input', (e) => {
   $('displayOut').textContent = e.target.value;
   document.documentElement.style.setProperty('--display', e.target.value + 'px');
