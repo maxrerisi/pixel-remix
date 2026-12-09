@@ -36,6 +36,11 @@
   }
   fieldset.size legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; padding: 0 4px; }
   button.rot { padding: 2px 8px; }
+  .toggle { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .toggle button { border: 0; border-radius: 0; background: transparent; color: var(--muted); }
+  .toggle button + button { border-left: 1px solid var(--line); }
+  .toggle button[aria-checked="true"] { background: var(--text); color: #111; font-weight: 600; }
+  label.off { opacity: .35; pointer-events: none; }
   a.what { color: var(--accent); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
   dialog {
     max-width: 560px; width: calc(100vw - 32px);
@@ -114,7 +119,11 @@
     <input id="display" type="range" min="160" max="640" step="20" value="320">
     <output id="displayOut">320</output>px
   </label>
-  <label>Refine
+  <div class="toggle" role="radiogroup" aria-label="Mode">
+    <button role="radio" data-mode="instant" aria-checked="true" title="Sort by brightness, then sharpen with swaps">Instant</button>
+    <button role="radio" data-mode="lines" aria-checked="false" title="Build the output one row at a time">Line by line</button>
+  </div>
+  <label id="refineLabel">Refine
     <input id="refine" type="range" min="0" max="300" step="10" value="100">
     <output id="refineOut">100</output>×
   </label>
@@ -147,10 +156,13 @@
   <p>So the <b>left</b> picture has the right picture's <em>shapes</em> but the middle picture's <em>colors</em>. That's why a blue sky made from a sunset photo comes out orange.</p>
 
   <h3>How it moves the pixels</h3>
+  <p>There are two modes, picked with the <b>Instant / Line by line</b> toggle.</p>
+  <p><b>Instant</b></p>
   <ol>
     <li>It sorts both pictures' pixels from darkest to brightest and puts the darkest tile where the darkest spot should be, and so on.</li>
     <li>Then it keeps picking two random tiles and swapping them whenever that makes the picture look closer to the target. You can watch this as the output sharpens. The <b>Refine</b> slider sets how many swaps it tries.</li>
   </ol>
+  <p><b>Line by line</b> starts with an empty picture and fills it in row by row, top to bottom. For each spot it picks the closest-colored tile still left in the bag. You can watch the shapes appear. The bottom tends to look rougher because the best tiles have already been used.</p>
 
   <h3>Things to try</h3>
   <ul>
@@ -170,6 +182,7 @@ const statusEl = $('status');
 
 const state = {
   refine: 100,
+  mode: 'instant',     // 'instant' | 'lines'
   slots: {                 // per-slot image, seed and size; sizes travel with the image on Flip
     slotA: { img: null, seed: null, w: 256, h: 176 },
     slotB: { img: null, seed: null, w: 176, h: 256 },
@@ -266,6 +279,10 @@ async function render() {
   const target = getPixels(shape);
   const pool = getPixels(colors);
 
+  outCanvas.width = S.w; outCanvas.height = S.h;
+  setAspect(outCanvas, S.w, S.h);
+  if (state.mode === 'lines') return renderLines(token, S, C, target, pool);
+
   const lum = (d, i) => 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
   const tIdx = new Uint32Array(n), tLum = new Float32Array(n);
   for (let i = 0; i < n; i++) { tIdx[i] = i; tLum[i] = lum(target, i); }
@@ -286,8 +303,6 @@ async function render() {
     out[dst] = pool[src]; out[dst + 1] = pool[src + 1]; out[dst + 2] = pool[src + 2];
   }
 
-  outCanvas.width = S.w; outCanvas.height = S.h;
-  setAspect(outCanvas, S.w, S.h);
   const ctx = outCanvas.getContext('2d');
   const imgData = ctx.createImageData(S.w, S.h);
   const paint = () => {
@@ -328,6 +343,55 @@ async function render() {
     : np > n ? `sampled from ${np.toLocaleString()} colors pixels`
     : `${np.toLocaleString()} colors pixels stretched to fit`;
   statusEl.textContent = `${S.w}×${S.h} from ${C.w}×${C.h} · ${note}`;
+}
+
+// Line by line: walk the shape image row by row; at each spot take the closest-colored pixel
+// still left in the colors image's pool, remove it, and paint it. Repaints after each batch of rows
+// so you can watch the picture form. If the pool runs out (colors image smaller), it is refilled.
+async function renderLines(token, S, C, target, pool) {
+  const n = S.w * S.h, np = C.w * C.h;
+  const pr = new Int16Array(np * 3);
+  const refill = () => {
+    for (let i = 0; i < np; i++) { pr[i * 3] = pool[i * 4]; pr[i * 3 + 1] = pool[i * 4 + 1]; pr[i * 3 + 2] = pool[i * 4 + 2]; }
+  };
+  refill();
+  let left = np, refills = 0;
+
+  const ctx = outCanvas.getContext('2d');
+  const imgData = ctx.createImageData(S.w, S.h);   // starts transparent, so empty rows show the background
+  const d = imgData.data;
+  ctx.putImageData(imgData, 0, 0);
+
+  let i = 0;
+  while (i < n) {
+    if (token !== renderToken) return;
+    const frameStart = performance.now();
+    do {
+      const rowEnd = Math.min(n, i + S.w);
+      for (; i < rowEnd; i++) {
+        if (left === 0) { refill(); left = np; refills++; }
+        const r = target[i * 4], g = target[i * 4 + 1], b = target[i * 4 + 2];
+        let best = Infinity, bk = 0;
+        for (let k = 0, end = left * 3; k < end; k += 3) {
+          const dr = pr[k] - r, dg = pr[k + 1] - g, db = pr[k + 2] - b;
+          const dist = dr * dr + dg * dg + db * db;
+          if (dist < best) { best = dist; bk = k; if (dist === 0) break; }
+        }
+        d[i * 4] = pr[bk]; d[i * 4 + 1] = pr[bk + 1]; d[i * 4 + 2] = pr[bk + 2]; d[i * 4 + 3] = 255;
+        left--;                                       // remove the used pixel: move the last one into its place
+        const L = left * 3;
+        pr[bk] = pr[L]; pr[bk + 1] = pr[L + 1]; pr[bk + 2] = pr[L + 2];
+      }
+    } while (i < n && performance.now() - frameStart < 30);
+    ctx.putImageData(imgData, 0, 0);
+    statusEl.textContent = `Line by line… row ${Math.ceil(i / S.w)} of ${S.h}`;
+    await new Promise(requestAnimationFrame);
+  }
+  if (token !== renderToken) return;
+  const note = np === n ? 'every pixel used once'
+    : np > n ? `picked from ${np.toLocaleString()} colors pixels`
+    : `colors pixels reused ${refills}× to fill`;
+  statusEl.textContent = `${S.w}×${S.h} from ${C.w}×${C.h}, line by line · ${note}`;
 }
 
 async function newPair() {
@@ -390,6 +454,15 @@ $('display').addEventListener('input', (e) => {
   $('displayOut').textContent = e.target.value;
   document.documentElement.style.setProperty('--display', e.target.value + 'px');
 });
+for (const btn of document.querySelectorAll('.toggle button')) {
+  btn.addEventListener('click', () => {
+    if (state.mode === btn.dataset.mode) return;
+    state.mode = btn.dataset.mode;
+    for (const b of document.querySelectorAll('.toggle button')) b.setAttribute('aria-checked', String(b === btn));
+    $('refineLabel').classList.toggle('off', state.mode === 'lines');   // Refine only applies to Instant
+    render();
+  });
+}
 let refineTimer;
 $('refine').addEventListener('input', (e) => {
   state.refine = +e.target.value;
