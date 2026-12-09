@@ -362,11 +362,16 @@ async function renderLines(token, S, C, target, pool) {
   const d = imgData.data;
   ctx.putImageData(imgData, 0, 0);
 
+  // Pace it so it's watchable: about 5 seconds for the whole picture at 60 fps,
+  // but never more than ~30 ms of work per frame on big images.
+  const rowsPerFrame = Math.max(1, Math.ceil(S.h / 300));
   let i = 0;
   while (i < n) {
     if (token !== renderToken) return;
     const frameStart = performance.now();
+    let rows = 0;
     do {
+      rows++;
       const rowEnd = Math.min(n, i + S.w);
       for (; i < rowEnd; i++) {
         if (left === 0) { refill(); left = np; refills++; }
@@ -382,7 +387,7 @@ async function renderLines(token, S, C, target, pool) {
         const L = left * 3;
         pr[bk] = pr[L]; pr[bk + 1] = pr[L + 1]; pr[bk + 2] = pr[L + 2];
       }
-    } while (i < n && performance.now() - frameStart < 30);
+    } while (i < n && rows < rowsPerFrame && performance.now() - frameStart < 30);
     ctx.putImageData(imgData, 0, 0);
     statusEl.textContent = `Line by line… row ${Math.ceil(i / S.w)} of ${S.h}`;
     await new Promise(requestAnimationFrame);
